@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
 FortiGate Security Profile Report Generator
-Retrieves and formats WebFilter, DNS Filter and Application Control profiles
-from a FortiGate firewall. Shows which firewall policies reference each profile,
+Retrieves and formats firewall policies plus WebFilter, DNS Filter and
+Application Control profiles from a FortiGate firewall. Shows which firewall policies reference each profile,
 and flags FortiGuard categories where a policy's web filter and DNS filter
 profiles assign different actions.
 Tested on FortiGate running 7.4.9
@@ -530,6 +530,216 @@ def generate_clash_report(clashes: List[Dict]) -> str:
     return "\n".join(lines)
 
 
+# --------------------------------------------------------------------------------
+# Firewall policies
+#
+# Parsing (parse_policy) turns the raw cmdb/firewall/policy JSON into a plain,
+# format-agnostic dict. Rendering (generate_policy_report) only reads that dict,
+# so other output formats (HTML, Markdown, PDF) can reuse the parsed data.
+# --------------------------------------------------------------------------------
+
+# Security profile fields on a policy, in display order: (API field, label).
+POLICY_PROFILE_FIELDS = [
+    ('ssl-ssh-profile',     'SSL/SSH Inspection'),
+    ('av-profile',          'AntiVirus'),
+    ('webfilter-profile',   'Web Filter'),
+    ('dnsfilter-profile',   'DNS Filter'),
+    ('application-list',    'Application Control'),
+    ('ips-sensor',          'IPS'),
+    ('file-filter-profile', 'File Filter'),
+    ('emailfilter-profile', 'Email Filter'),
+    ('dlp-profile',         'DLP'),
+    ('waf-profile',         'Web Application Firewall'),
+    ('voip-profile',        'VoIP'),
+    ('icap-profile',        'ICAP'),
+    ('videofilter-profile', 'Video Filter'),
+]
+
+
+def _names(value) -> List[str]:
+    """Return the member names from an API list field such as srcaddr
+    ([{'name': 'all', ...}, ...]). Tolerates plain strings and missing fields."""
+    if not value:
+        return []
+    if isinstance(value, str):
+        return [value]
+    names = []
+    for item in value:
+        if isinstance(item, dict):
+            name = item.get('name')
+            if name:
+                names.append(str(name))
+        elif item:
+            names.append(str(item))
+    return names
+
+
+def _enabled(value) -> bool:
+    return str(value or '').lower() == 'enable'
+
+
+def parse_policy(policy: Dict, sequence: int) -> Dict:
+    """Normalise one firewall policy from the API into a format-agnostic dict.
+
+    `sequence` is the 1-based position in the API result, which is the order
+    FortiOS evaluates policies in (not necessarily policy ID order).
+    """
+    # IPv4 and IPv6 addresses live in separate fields on 7.x consolidated policies.
+    src_addr = _names(policy.get('srcaddr')) + _names(policy.get('srcaddr6'))
+    dst_addr = _names(policy.get('dstaddr')) + _names(policy.get('dstaddr6'))
+
+    # Internet Service objects can stand in for addresses (and services).
+    src_isdb = (_names(policy.get('internet-service-src-name'))
+                + _names(policy.get('internet-service-src-group'))
+                + _names(policy.get('internet-service-src-custom'))
+                + _names(policy.get('internet-service-src-custom-group'))
+                if _enabled(policy.get('internet-service-src')) else [])
+    dst_isdb = (_names(policy.get('internet-service-name'))
+                + _names(policy.get('internet-service-group'))
+                + _names(policy.get('internet-service-custom'))
+                + _names(policy.get('internet-service-custom-group'))
+                if _enabled(policy.get('internet-service')) else [])
+
+    action = (policy.get('action') or 'deny').lower()
+    utm_enabled = _enabled(policy.get('utm-status'))
+
+    profiles: List[Tuple[str, str]] = []
+    profile_group = None
+    if action == 'accept' and utm_enabled:
+        if (policy.get('profile-type') or 'single').lower() == 'group':
+            profile_group = policy.get('profile-group') or None
+        else:
+            for field, label in POLICY_PROFILE_FIELDS:
+                value = policy.get(field)
+                if value:
+                    profiles.append((label, str(value)))
+
+    nat_enabled = action == 'accept' and _enabled(policy.get('nat'))
+    nat_pools = (_names(policy.get('poolname')) + _names(policy.get('poolname6'))
+                 if nat_enabled and _enabled(policy.get('ippool')) else [])
+
+    return {
+        'sequence': sequence,
+        'id': policy.get('policyid', policy.get('id')),
+        'name': policy.get('name') or 'Unnamed Policy',
+        'enabled': (policy.get('status') or 'enable').lower() != 'disable',
+        'action': action,
+        'src_intf': _names(policy.get('srcintf')),
+        'dst_intf': _names(policy.get('dstintf')),
+        'src_addr': src_addr,
+        'src_addr_negate': _enabled(policy.get('srcaddr-negate')),
+        'src_internet_services': src_isdb,
+        'dst_addr': dst_addr,
+        'dst_addr_negate': _enabled(policy.get('dstaddr-negate')),
+        'dst_internet_services': dst_isdb,
+        'users': _names(policy.get('users')),
+        'groups': _names(policy.get('groups')),
+        'services': _names(policy.get('service')),
+        'service_negate': _enabled(policy.get('service-negate')),
+        'schedule': policy.get('schedule') or 'always',
+        'nat': nat_enabled,
+        'nat_pools': nat_pools,
+        'inspection_mode': policy.get('inspection-mode') or None,
+        'utm_enabled': utm_enabled,
+        'profile_group': profile_group,
+        'profiles': profiles,
+        'log_traffic': policy.get('logtraffic') or None,
+        'comment': (policy.get('comments') or '').strip(),
+    }
+
+
+def parse_policies(policies: List[Dict]) -> List[Dict]:
+    """Normalise every policy, keeping the API (evaluation) order."""
+    return [parse_policy(p, seq) for seq, p in enumerate(policies, start=1)]
+
+
+def _join(items: List[str], negate: bool = False, empty: str = 'None') -> str:
+    text = ", ".join(items) if items else empty
+    return f"NOT ({text})" if negate and items else text
+
+
+def generate_policy_report(parsed_policies: List[Dict]) -> str:
+    """Generate the formatted firewall policy text report from parse_policies() output."""
+    lines = _section_header("FORTIGATE FIREWALL POLICY REPORT")
+
+    if not parsed_policies:
+        lines.append("No firewall policies are configured in this VDOM.")
+        lines.append("")
+        lines.append("=" * 80)
+        return "\n".join(lines)
+
+    disabled = sum(1 for p in parsed_policies if not p['enabled'])
+    lines.append(f"Policies: {len(parsed_policies)} "
+                 f"({len(parsed_policies) - disabled} enabled, {disabled} disabled), "
+                 f"listed in evaluation order")
+    lines.append("")
+
+    for pol in parsed_policies:
+        state = "" if pol['enabled'] else "  [DISABLED]"
+        lines.append(f'#{pol["sequence"]}  Policy: "{pol["name"]}" (id: {pol["id"]}){state}')
+        lines.append(f"  Action: {pol['action'].upper()}")
+        lines.append("-" * 80)
+        lines.append(f"  Interfaces: {_join(pol['src_intf'], empty='any')} -> "
+                     f"{_join(pol['dst_intf'], empty='any')}")
+
+        src = _join(pol['src_addr'], pol['src_addr_negate'])
+        if pol['src_internet_services']:
+            src = (f"{src}; Internet Services: {', '.join(pol['src_internet_services'])}"
+                   if pol['src_addr'] else f"Internet Services: {', '.join(pol['src_internet_services'])}")
+        lines.append(f"  Source: {src}")
+        if pol['users'] or pol['groups']:
+            who = []
+            if pol['users']:
+                who.append(f"users: {', '.join(pol['users'])}")
+            if pol['groups']:
+                who.append(f"groups: {', '.join(pol['groups'])}")
+            lines.append(f"  Source Identity: {'; '.join(who)}")
+
+        dst = _join(pol['dst_addr'], pol['dst_addr_negate'])
+        if pol['dst_internet_services']:
+            dst = (f"{dst}; Internet Services: {', '.join(pol['dst_internet_services'])}"
+                   if pol['dst_addr'] else f"Internet Services: {', '.join(pol['dst_internet_services'])}")
+        lines.append(f"  Destination: {dst}")
+
+        if pol['services']:
+            lines.append(f"  Service: {_join(pol['services'], pol['service_negate'])}")
+        elif pol['dst_internet_services']:
+            lines.append("  Service: (defined by Internet Service)")
+        else:
+            lines.append("  Service: None")
+
+        lines.append(f"  Schedule: {pol['schedule']}")
+
+        if pol['action'] == 'accept':
+            if pol['nat']:
+                nat = f"enabled (IP pool: {', '.join(pol['nat_pools'])})" if pol['nat_pools'] \
+                    else "enabled (outgoing interface address)"
+            else:
+                nat = "disabled"
+            lines.append(f"  NAT: {nat}")
+            if pol['inspection_mode']:
+                lines.append(f"  Inspection Mode: {pol['inspection_mode']}")
+            if not pol['utm_enabled']:
+                lines.append("  Security Profiles: None (security profiles disabled)")
+            elif pol['profile_group']:
+                lines.append(f"  Security Profiles: profile group \"{pol['profile_group']}\"")
+            elif pol['profiles']:
+                lines.append("  Security Profiles:")
+                for label, value in pol['profiles']:
+                    lines.append(f"    - {label}: {value}")
+            else:
+                lines.append("  Security Profiles: None")
+
+        if pol['log_traffic']:
+            lines.append(f"  Log Traffic: {pol['log_traffic']}")
+        if pol['comment']:
+            lines.append(f"  Comment: {pol['comment']}")
+        lines.append("")
+
+    lines.append("=" * 80)
+    return "\n".join(lines)
+
+
 def list_app_categories(fg: 'FortiGateAPI', examples: int = 6):
     """Print every application category ID present on the device with a few
     example application names, so APP_CATEGORIES can be verified/extended."""
@@ -601,6 +811,8 @@ def main():
                         help='API key for authentication. Passing this leaves it visible in '
                              'shell history and process listings; prefer setting the '
                              'FGT_API_KEY environment variable instead (see examples below).')
+    parser.add_argument('-p', '--policies', action='store_true',
+                        help='Include the firewall policy report')
     parser.add_argument('-w', '--webfilter', action='store_true',
                         help='Include the WebFilter profile report')
     parser.add_argument('-d', '--dnsfilter', action='store_true',
@@ -639,13 +851,14 @@ def main():
                      'output at all)')
 
     # Default: with no section flag, run everything.
+    do_pol = args.policies
     do_web = args.webfilter
     do_dns = args.dnsfilter
     do_app = args.appcontrol
     do_clash = args.check_clash
-    sections_defaulted = not (do_web or do_dns or do_app or do_clash)
+    sections_defaulted = not (do_pol or do_web or do_dns or do_app or do_clash)
     if sections_defaulted:
-        do_web = do_dns = do_app = do_clash = True
+        do_pol = do_web = do_dns = do_app = do_clash = True
 
     fqdn = args.fqdn
     vdom = args.vdom or 'root'
@@ -658,7 +871,7 @@ def main():
     if not args.vdom:
         defaults_used.append("--vdom (defaulted to 'root')")
     if sections_defaulted:
-        defaults_used.append('--webfilter/--dnsfilter/--appcontrol/--check-clash '
+        defaults_used.append('--policies/--webfilter/--dnsfilter/--appcontrol/--check-clash '
                              '(none given, defaulting to all)')
     if not args.ca_bundle:
         defaults_used.append('--ca-bundle (not given, TLS certificate verification disabled)')
@@ -733,6 +946,10 @@ def main():
                 app_category_names.setdefault(cat_id, APP_CATEGORIES.get(cat_id, f"Category-{cat_id}"))
 
     writer.status("\nGenerating report...\n")
+
+    if do_pol:
+        writer.report(generate_policy_report(parse_policies(policies)))
+        writer.report("")
 
     if do_web:
         web_pol = get_profile_policy_mapping(policies, 'webfilter-profile')

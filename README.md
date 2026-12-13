@@ -1,11 +1,11 @@
 # fgt-webfilter-parser
-Generates a VDOM-specific report of **WebFilter**, **DNS Filter** and **Application Control** profiles referenced in firewall policies (Name &amp; ID); unreferenced profiles are skipped by default (see `--include-unused`). Each profile's configured comment, if any, is shown. It can also flag FortiGuard categories where a policy's web filter and DNS filter profiles assign different actions (a "clash"). Requires a super-admin read-only API key. The script explicitly bypasses local proxies.
+Generates a VDOM-specific report of **firewall policies** and the **WebFilter**, **DNS Filter** and **Application Control** profiles referenced in firewall policies (Name &amp; ID); unreferenced profiles are skipped by default (see `--include-unused`). Each profile's configured comment, if any, is shown. It can also flag FortiGuard categories where a policy's web filter and DNS filter profiles assign different actions (a "clash"). Requires a super-admin read-only API key. The script explicitly bypasses local proxies.
 
 Every flag has a short and long form (e.g. `-f`/`--fqdn`, `-o`/`--output-file`) — see the usage block below for the full list.
 
 By default TLS certificate verification is skipped, since FortiGate appliances typically ship with a self-signed certificate. If your device's cert is signed by a CA you trust (e.g. an internal CA), pass `--ca-bundle <path>` to verify against it instead.
 
-By default (no section flag) all four reports are produced. Pass one or more of `--webfilter`, `--dnsfilter`, `--appcontrol`, `--check-clash` to limit output to those sections. `--check-clash` always fetches both web and DNS filter data regardless of the other flags. Pass `--include-unused` to additionally list profiles that exist but aren't referenced by any policy; these appear in a `CONFIGURED BUT UNUSED PROFILES` section at the end of each report.
+By default (no section flag) all five reports are produced. Pass one or more of `--policies`, `--webfilter`, `--dnsfilter`, `--appcontrol`, `--check-clash` to limit output to those sections. `--check-clash` always fetches both web and DNS filter data regardless of the other flags. Pass `--include-unused` to additionally list profiles that exist but aren't referenced by any policy; these appear in a `CONFIGURED BUT UNUSED PROFILES` section at the end of each report.
 
 The read-only API key must have read access to the `webfilter`, `dnsfilter`, `application` and `firewall/policy` endpoints. Prefer setting it via the `FGT_API_KEY` environment variable rather than passing `--api-key` directly — passing the key on the command line always leaves it visible to other local users via the process list (`ps`/`/proc/<pid>/cmdline`) while the script runs.
 
@@ -23,8 +23,8 @@ Pass `--output-file`/`-o <path>` to also write the report text to a file — onl
 
 Usage:
 ```
-usage: generate-report.py [-h] -f FQDN [-v VDOM] [-k API_KEY] [-w] [-d] [-a]
-                          [-c] [-u] [-l] [-b PATH] [-o PATH] [-q] [-Q]
+usage: generate-report.py [-h] -f FQDN [-v VDOM] [-k API_KEY] [-p] [-w] [-d]
+                          [-a] [-c] [-u] [-l] [-b PATH] [-o PATH] [-q] [-Q]
 
 Connect to FortiGate API
 
@@ -39,6 +39,7 @@ options:
                         visible in shell history and process listings; prefer
                         setting the FGT_API_KEY environment variable instead
                         (see examples below).
+  -p, --policies        Include the firewall policy report
   -w, --webfilter       Include the WebFilter profile report
   -d, --dnsfilter       Include the DNS Filter profile report
   -a, --appcontrol      Include the Application Control report
@@ -73,7 +74,61 @@ Examples:
   python generate-report.py --fqdn dc-abc-fw01.xy.com:8443 -o report.txt --very-quiet
 ```
 
-Example Output:
+Example Firewall Policy Output:
+
+Policies are listed in evaluation order (the order FortiOS matches them, which is not necessarily policy ID order), with `#N` giving the position. Disabled policies are included and flagged `[DISABLED]`. Services are shown by name; NAT and security profiles are shown only for `accept` policies.
+```
+================================================================================
+FORTIGATE FIREWALL POLICY REPORT
+================================================================================
+
+Policies: 3 (2 enabled, 1 disabled), listed in evaluation order
+
+#1  Policy: "staff_internet" (id: 3)
+  Action: ACCEPT
+--------------------------------------------------------------------------------
+  Interfaces: lan -> wan1
+  Source: staff_net
+  Source Identity: groups: Staff
+  Destination: all
+  Service: HTTP, HTTPS, DNS
+  Schedule: always
+  NAT: enabled (outgoing interface address)
+  Inspection Mode: flow
+  Security Profiles:
+    - SSL/SSH Inspection: certificate-inspection
+    - Web Filter: webflt_general
+    - DNS Filter: dnsflt_general
+    - Application Control: default
+  Log Traffic: all
+  Comment: Staff browsing
+
+#2  Policy: "o365" (id: 1)
+  Action: ACCEPT
+--------------------------------------------------------------------------------
+  Interfaces: lan -> wan1
+  Source: all
+  Destination: Internet Services: Microsoft-Office365
+  Service: (defined by Internet Service)
+  Schedule: workhours
+  NAT: enabled (IP pool: pool_out)
+  Security Profiles: None (security profiles disabled)
+  Log Traffic: utm
+
+#3  Policy: "block_bad" (id: 7)  [DISABLED]
+  Action: DENY
+--------------------------------------------------------------------------------
+  Interfaces: any -> wan1
+  Source: bad_hosts
+  Destination: NOT (all)
+  Service: ALL
+  Schedule: always
+  Log Traffic: all
+
+================================================================================
+```
+
+Example WebFilter Output:
 ```
 ================================================================================
 FORTIGATE WEBFILTER PROFILE REPORT
