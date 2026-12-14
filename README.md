@@ -9,7 +9,7 @@ By default (no section flag) all five reports are produced. Pass one or more of 
 
 The read-only API key must have read access to the `webfilter`, `dnsfilter`, `application` and `firewall/policy` endpoints. Prefer setting it via the `FGT_API_KEY` environment variable rather than passing `--api-key` directly — passing the key on the command line always leaves it visible to other local users via the process list (`ps`/`/proc/<pid>/cmdline`) while the script runs.
 
-Note that setting `FGT_API_KEY` inline on the same line as the command (`FGT_API_KEY=... python generate-report.py ...`) does **not** keep it out of shell history — bash records the whole line you type regardless of the `VAR=value` prefix. To actually avoid history, prompt for it separately and export it:
+Note that setting `FGT_API_KEY` inline on the same line as the command (`FGT_API_KEY=... python fortireport.py ...`) does **not** keep it out of shell history — bash records the whole line you type regardless of the `VAR=value` prefix. To actually avoid history, prompt for it separately and export it:
 ```
 read -rs FGT_API_KEY && export FGT_API_KEY
 ```
@@ -19,11 +19,11 @@ This never puts the key on a command line, so it can't leak via history or `ps`.
 
 Pass `--output-file`/`-o <path>` to also write the report text to a file — only the report sections go there, never the progress/status messages, which always go to stdout only. Combine with `--very-quiet` to suppress all stdout output too (requires `-o`, since otherwise there'd be no output at all).
 
-> Note: Application Control *category* IDs cannot be resolved to names via the API, so they are mapped from the hardcoded `APP_CATEGORIES` table in `generate-report.py`. Any unmapped ID is shown as `Category-<id>`. Run with `--list-app-categories` to print every category ID present on the device alongside example application names — use this to identify and add missing names to `APP_CATEGORIES` for your FortiOS version.
+> Note: Application Control *category* IDs cannot be resolved to names via the API, so they are mapped from the hardcoded `APP_CATEGORIES` table in `fortireport.py`. Any unmapped ID is shown as `Category-<id>`. Run with `--list-app-categories` to print every category ID present on the device alongside example application names — use this to identify and add missing names to `APP_CATEGORIES` for your FortiOS version.
 
 Usage:
 ```
-usage: generate-report.py [-h] -f FQDN [-v VDOM] [-k API_KEY] [-p] [-w] [-d]
+usage: fortireport.py [-h] -f FQDN [-v VDOM] [-k API_KEY] [-p] [-w] [-d]
                           [-a] [-c] [-u] [-l] [-b PATH] [-o PATH] [-q] [-Q]
 
 Connect to FortiGate API
@@ -69,9 +69,9 @@ options:
 Examples:
   read -rs FGT_API_KEY && export FGT_API_KEY   # prompts silently, never touches
                                                 # the command line or shell history
-  python generate-report.py --fqdn dc-abc-fw01.xy.com:8443 --vdom FG-traffic
-  python generate-report.py --fqdn dc-abc-fw01.xy.com:8443 --vdom FG-traffic --api-key YOUR_API_KEY
-  python generate-report.py --fqdn dc-abc-fw01.xy.com:8443 -o report.txt --very-quiet
+  python fortireport.py --fqdn dc-abc-fw01.xy.com:8443 --vdom FG-traffic
+  python fortireport.py --fqdn dc-abc-fw01.xy.com:8443 --vdom FG-traffic --api-key YOUR_API_KEY
+  python fortireport.py --fqdn dc-abc-fw01.xy.com:8443 -o report.txt --very-quiet
 ```
 
 Example Firewall Policy Output:

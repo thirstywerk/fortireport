@@ -798,9 +798,9 @@ def main():
         epilog='Examples:\n'
                '  read -rs FGT_API_KEY && export FGT_API_KEY   # prompts silently, never touches\n'
                '                                                # the command line or shell history\n'
-               '  python generate-report.py --fqdn dc-abc-fw01.xy.com:8443 --vdom FG-traffic\n'
-               '  python generate-report.py --fqdn dc-abc-fw01.xy.com:8443 --vdom FG-traffic --api-key YOUR_API_KEY\n'
-               '  python generate-report.py --fqdn dc-abc-fw01.xy.com:8443 -o report.txt --very-quiet'
+               '  python fortireport.py --fqdn dc-abc-fw01.xy.com:8443 --vdom FG-traffic\n'
+               '  python fortireport.py --fqdn dc-abc-fw01.xy.com:8443 --vdom FG-traffic --api-key YOUR_API_KEY\n'
+               '  python fortireport.py --fqdn dc-abc-fw01.xy.com:8443 -o report.txt --very-quiet'
     )
 
     parser.add_argument('-f', '--fqdn', required=True,
