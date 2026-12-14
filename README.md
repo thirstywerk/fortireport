@@ -17,7 +17,7 @@ This never puts the key on a command line, so it can't leak via history or `ps`.
 
 `--vdom` is optional and defaults to `root` (FortiGate's default VDOM on non-VDOM-enabled firewalls). Any omitted argument that has a default is listed in a `Defaults used:` summary printed at the start of a run; pass `--quiet` to suppress it.
 
-**HTML output:** pass `--format html` (`-F html`) to produce a single self-contained HTML page (no external CSS, fonts or scripts, so it works offline and can be emailed). It contains the same sections as the text report, plus summary counts, section navigation and a filter box for the policy table. Combine with `-o` to save it, e.g. `-F html -o report.html -Q`. Text remains the default format.
+**HTML output:** pass `--format html` (`-F html`) to produce a single self-contained HTML page (no external CSS, fonts or scripts, so it works offline and can be emailed). It contains the same sections as the text report, plus summary counts, section navigation and a filter box for the policy table. Combine with `-o` to save it, e.g. `-F html -o report.html -Q`. Text remains the default format. The HTML renderer lives in `render_html.py`, which must sit alongside `fortireport.py`.
 
 Pass `--output-file`/`-o <path>` to also write the report text to a file — only the report sections go there, never the progress/status messages, which always go to stdout only. Combine with `--very-quiet` to suppress all stdout output too (requires `-o`, since otherwise there'd be no output at all).
 
