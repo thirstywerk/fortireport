@@ -17,6 +17,8 @@ This never puts the key on a command line, so it can't leak via history or `ps`.
 
 `--vdom` is optional and defaults to `root` (FortiGate's default VDOM on non-VDOM-enabled firewalls). Any omitted argument that has a default is listed in a `Defaults used:` summary printed at the start of a run; pass `--quiet` to suppress it.
 
+**Report header:** both formats start with an overall header showing the report title, device, VDOM and generation time. Pass `--customer "Acme"` (`-C`) to title the report "Acme FortiGate Configuration Report", and `--hide-device` (`-H`) to leave the device name and VDOM out of the report (and the HTML page title), e.g. when sharing it externally. Progress messages on screen still show the device, since they never go into the report.
+
 **HTML output:** pass `--format html` (`-F html`) to produce a single self-contained HTML page (no external CSS, fonts or scripts, so it works offline and can be emailed). It contains the same sections as the text report, plus summary counts, section navigation and a filter box for the policy table. Combine with `-o` to save it, e.g. `-F html -o report.html -Q`. Text remains the default format. The HTML renderer lives in `render_html.py`, which must sit alongside `fortireport.py`.
 
 Pass `--output-file`/`-o <path>` to also write the report text to a file — only the report sections go there, never the progress/status messages, which always go to stdout only. Combine with `--very-quiet` to suppress all stdout output too (requires `-o`, since otherwise there'd be no output at all).
@@ -26,8 +28,8 @@ Pass `--output-file`/`-o <path>` to also write the report text to a file — onl
 Usage:
 ```
 usage: fortireport.py [-h] -f FQDN [-v VDOM] [-k API_KEY] [-p] [-w] [-d] [-a]
-                      [-c] [-u] [-l] [-b PATH] [-o PATH] [-F {text,html}] [-q]
-                      [-Q]
+                      [-c] [-u] [-l] [-b PATH] [-o PATH] [-F {text,html}]
+                      [-C NAME] [-H] [-q] [-Q]
 
 Connect to FortiGate API
 
@@ -66,6 +68,12 @@ options:
                         Report output format (default: 'text'). 'html'
                         produces a single self-contained HTML page; combine
                         with -o to save it, e.g. -F html -o report.html
+  -C, --customer NAME   Customer name to put in the report title, e.g. -C
+                        "Acme" gives "Acme FortiGate Configuration Report"
+  -H, --hide-device     Leave the device name (FQDN) and VDOM out of the
+                        report header (and the HTML page title). Progress
+                        messages on screen still show them, as they are never
+                        written to the report.
   -q, --quiet           Suppress the "Defaults used:" summary printed for any
                         omitted argument.
   -Q, --very-quiet      Suppress all stdout output (progress messages, the

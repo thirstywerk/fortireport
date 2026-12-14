@@ -545,6 +545,22 @@ def render_clash_section_text(section: Dict) -> str:
     return "\n".join(lines)
 
 
+def report_title(customer: Optional[str] = None) -> str:
+    """Overall report title, prefixed with the customer name when one is given."""
+    customer = (customer or '').strip()
+    return f"{customer} FortiGate Configuration Report" if customer else "FortiGate Configuration Report"
+
+
+def render_report_header_text(meta: Dict) -> str:
+    """Overall header printed above the text report's sections."""
+    lines = ["#" * 80, f"#  {meta['title'].upper()}", "#" * 80]
+    if not meta.get('hide_device'):
+        lines.append(f"Device: {meta['host']}")
+        lines.append(f"VDOM: {meta['vdom']}")
+    lines.append(f"Generated: {meta['generated']}")
+    return "\n".join(lines)
+
+
 def render_section_text(section: Dict) -> str:
     if section['key'] == 'policies':
         return generate_policy_report(section['policies'])
@@ -862,6 +878,13 @@ def main():
                         help="Report output format (default: 'text'). 'html' produces a single "
                              "self-contained HTML page; combine with -o to save it, e.g. "
                              "-F html -o report.html")
+    parser.add_argument('-C', '--customer', metavar='NAME',
+                        help='Customer name to put in the report title, e.g. -C "Acme" gives '
+                             '"Acme FortiGate Configuration Report"')
+    parser.add_argument('-H', '--hide-device', action='store_true',
+                        help='Leave the device name (FQDN) and VDOM out of the report header '
+                             '(and the HTML page title). Progress messages on screen still '
+                             'show them, as they are never written to the report.')
     parser.add_argument('-q', '--quiet', action='store_true',
                         help='Suppress the "Defaults used:" summary printed for any omitted '
                              'argument.')
@@ -1000,16 +1023,22 @@ def main():
         sections.append(build_clash_section(
             find_webdns_clashes(policies, web_by_name, dns_by_name, categories)))
 
+    meta = {
+        'title': report_title(args.customer),
+        'customer': (args.customer or '').strip() or None,
+        'host': fg.host,
+        'vdom': vdom,
+        'hide_device': args.hide_device,
+        'generated': datetime.now().astimezone().strftime('%Y-%m-%d %H:%M %Z'),
+        'include_unused': args.include_unused,
+    }
+
     if args.format == 'html':
         from render_html import render_html
-        meta = {
-            'host': fg.host,
-            'vdom': vdom,
-            'generated': datetime.now().astimezone().strftime('%Y-%m-%d %H:%M %Z'),
-            'include_unused': args.include_unused,
-        }
         writer.report(render_html(sections, meta))
     else:
+        writer.report(render_report_header_text(meta))
+        writer.report("")
         for section in sections:
             writer.report(render_section_text(section))
             # The clash section has always been printed last with no trailing blank line.
