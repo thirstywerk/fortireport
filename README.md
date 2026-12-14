@@ -23,8 +23,8 @@ Pass `--output-file`/`-o <path>` to also write the report text to a file — onl
 
 Usage:
 ```
-usage: fortireport.py [-h] -f FQDN [-v VDOM] [-k API_KEY] [-p] [-w] [-d]
-                          [-a] [-c] [-u] [-l] [-b PATH] [-o PATH] [-q] [-Q]
+usage: fortireport.py [-h] -f FQDN [-v VDOM] [-k API_KEY] [-p] [-w] [-d] [-a]
+                      [-c] [-u] [-l] [-b PATH] [-o PATH] [-q] [-Q]
 
 Connect to FortiGate API
 
