@@ -14,6 +14,7 @@ import json
 import os
 import sys
 import argparse
+from datetime import datetime
 from typing import Dict, List, Optional, Tuple
 
 # Disable SSL warnings for self-signed certificates
@@ -322,24 +323,23 @@ def find_webdns_clashes(policies: List[Dict], web_by_name: Dict[str, Dict],
     return clashes
 
 
-def _section_header(title: str) -> List[str]:
-    return ["=" * 80, title, "=" * 80, ""]
-
-
-def _policy_refs_line(policy_info: List[Dict[str, any]]) -> str:
-    """Format policy references as '"name" (id: X), ...' sorted by ID."""
-    refs = []
-    for pol in sorted(policy_info, key=lambda x: x['id']):
-        refs.append(f'"{pol["name"]}" (id: {pol["id"]})')
-    return ", ".join(refs)
-
-
-def _comment_line(lines: List[str], profile: Dict):
-    """Append a 'Comment:' line if the profile has a non-empty comment field."""
-    comment = (profile.get('comment') or '').strip()
-    if comment:
-        lines.append(f"  Comment: {comment}")
-
+# --------------------------------------------------------------------------------
+# Report model
+#
+# Each report section is built as a plain dict (no formatting). The text
+# renderer below and the HTML renderer (render_html.py) both read these dicts,
+# so new output formats only need a renderer, not new parsing.
+#
+# Profile sections ('webfilter', 'dnsfilter', 'appcontrol') look like:
+#   {'key', 'title', 'empty_message',
+#    'used': [profile, ...], 'unused': [profile, ...]}
+# where each profile is:
+#   {'name', 'used': bool, 'policies': [{'id', 'name'}, ...] (sorted by id),
+#    'comment', 'lists': [{'label', 'action', 'items' (sorted), 'show_none'}],
+#    'settings': [(label, value), ...]}
+# The clash section is {'key': 'clash', 'title', 'clashes': [...]} and the policy
+# section is {'key': 'policies', 'title', 'policies': parse_policies(...)}.
+# --------------------------------------------------------------------------------
 
 def _split_used_unused(items: List[Dict], profile_policies: Dict[str, List],
                        include_unused: bool, name_key: str = 'name') -> Tuple[List[Dict], List[Dict]]:
@@ -351,16 +351,122 @@ def _split_used_unused(items: List[Dict], profile_policies: Dict[str, List],
     return used, unused
 
 
-def _profile_header(lines: List[str], name: str, profile: Dict,
-                    profile_policies: Dict[str, List], used: bool):
-    """Append the common per-profile header (Profile / Used in Policies / Comment)."""
-    lines.append(f"Profile: {name}")
-    if used:
-        lines.append(f"  Used in Policies: {_policy_refs_line(profile_policies.get(name, []))}")
-    else:
-        lines.append("  Used in Policies: NONE (configured but not referenced by any policy)")
-    _comment_line(lines, profile)
-    lines.append("-" * 80)
+def _profile_model(profile: Dict, profile_policies: Dict[str, List], used: bool) -> Dict:
+    name = profile.get('name', 'Unnamed Profile')
+    return {
+        'name': name,
+        'used': used,
+        'policies': sorted(profile_policies.get(name, []), key=lambda x: x['id']) if used else [],
+        'comment': (profile.get('comment') or '').strip(),
+        'lists': [],
+        'settings': [],
+    }
+
+
+def _add_list(model: Dict, label: str, action: str, items: List[str], show_none: bool = True):
+    model['lists'].append({'label': label, 'action': action,
+                           'items': sorted(items), 'show_none': show_none})
+
+
+def _profile_section(key: str, title: str, empty_message: str, items: List[Dict],
+                     profile_policies: Dict[str, List], include_unused: bool,
+                     fill) -> Dict:
+    """Build a profile section; `fill(profile, model)` adds the lists/settings."""
+    used, unused = _split_used_unused(items, profile_policies, include_unused)
+
+    def build(profile, is_used):
+        model = _profile_model(profile, profile_policies, is_used)
+        fill(profile, model)
+        return model
+
+    return {
+        'key': key,
+        'title': title,
+        'empty_message': empty_message,
+        'used': [build(p, True) for p in used],
+        'unused': [build(p, False) for p in unused],
+    }
+
+
+def build_webfilter_section(profiles: List[Dict], categories: Dict[int, str],
+                            profile_policies: Dict[str, List[Dict[str, any]]],
+                            include_unused: bool = False) -> Dict:
+    def fill(profile, model):
+        c = categorise_profile(profile, categories)
+        _add_list(model, "Allowed Categories", 'allow', c['allowed'], show_none=False)
+        _add_list(model, "Blocked Categories", 'block', c['blocked'])
+        _add_list(model, "Monitored Categories", 'monitor', c['monitored'])
+        _add_list(model, "Warning Categories", 'warning', c['warning'])
+        _add_list(model, "Authenticate Categories", 'authenticate', c['authenticate'])
+
+    return _profile_section('webfilter', "FORTIGATE WEBFILTER PROFILE REPORT",
+                            "No webfilter profiles are currently used in firewall policies.",
+                            profiles, profile_policies, include_unused, fill)
+
+
+def build_dns_section(profiles: List[Dict], categories: Dict[int, str],
+                      profile_policies: Dict[str, List[Dict[str, any]]],
+                      domain_filter_names: Dict[int, str],
+                      include_unused: bool = False) -> Dict:
+    def fill(profile, model):
+        c, settings = categorise_dns_profile(profile, categories, domain_filter_names)
+        _add_list(model, "Allowed Categories", 'allow', c['allowed'], show_none=False)
+        _add_list(model, "Blocked Categories", 'block', c['blocked'])
+        _add_list(model, "Monitored Categories", 'monitor', c['monitored'])
+        model['settings'] = [
+            ("Domain Filter Table", settings['domain_filter_table'] or 'None'),
+            ("Block Botnet", settings['block_botnet']),
+            ("Safe Search", settings['safe_search']),
+            ("External IP Blocklist", settings['external_ip_blocklist'] or 'None'),
+        ]
+
+    return _profile_section('dnsfilter', "FORTIGATE DNS FILTER PROFILE REPORT",
+                            "No DNS filter profiles are currently used in firewall policies.",
+                            profiles, profile_policies, include_unused, fill)
+
+
+def build_app_section(app_lists: List[Dict],
+                      profile_policies: Dict[str, List[Dict[str, any]]],
+                      app_names: Dict[int, str],
+                      category_names: Dict[int, str],
+                      include_unused: bool = False) -> Dict:
+    action_order = ['monitor', 'allow', 'block', 'reset']
+
+    def fill(app_list, model):
+        c = categorise_app_list(app_list, app_names, category_names)
+        for key in action_order + [k for k in c if k not in action_order]:
+            data = c.get(key)
+            if not data or (not data['categories'] and not data['applications']):
+                continue
+            label = key.capitalize()
+            if data['categories']:
+                _add_list(model, f"{label} - Categories", key, data['categories'], show_none=False)
+            if data['applications']:
+                _add_list(model, f"{label} - Applications", key, data['applications'], show_none=False)
+
+    return _profile_section('appcontrol', "FORTIGATE APPLICATION CONTROL REPORT",
+                            "No application control profiles are currently used in firewall policies.",
+                            app_lists, profile_policies, include_unused, fill)
+
+
+def build_clash_section(clashes: List[Dict]) -> Dict:
+    return {'key': 'clash', 'title': "WEB/DNS FILTER CLASH REPORT", 'clashes': clashes}
+
+
+# --------------------------------------------------------------------------------
+# Text renderer
+# --------------------------------------------------------------------------------
+
+def _section_header(title: str) -> List[str]:
+    return ["=" * 80, title, "=" * 80, ""]
+
+
+def _policy_refs_line(policy_info: List[Dict[str, any]]) -> str:
+    """Format policy references as '"name" (id: X), ...' sorted by ID."""
+    refs = []
+    for pol in sorted(policy_info, key=lambda x: x['id']):
+        refs.append(f'"{pol["name"]}" (id: {pol["id"]})')
+    return ", ".join(refs)
 
 
 def _unused_banner(lines: List[str]):
@@ -381,135 +487,44 @@ def _category_block(lines: List[str], label: str, items: List[str], show_none: b
         lines.append(f"  {label}: None")
 
 
-def generate_report(profiles: List[Dict], categories: Dict[int, str],
-                   profile_policies: Dict[str, List[Dict[str, any]]],
-                   include_unused: bool = False) -> str:
-    """Generate formatted webfilter text report"""
-    lines = _section_header("FORTIGATE WEBFILTER PROFILE REPORT")
+def render_profile_section_text(section: Dict) -> str:
+    lines = _section_header(section['title'])
 
-    used_profiles, unused_profiles = _split_used_unused(profiles, profile_policies, include_unused)
-
-    if not used_profiles and not unused_profiles:
-        lines.append("No webfilter profiles are currently used in firewall policies.")
+    if not section['used'] and not section['unused']:
+        lines.append(section['empty_message'])
         return "\n".join(lines)
 
-    def render(profile: Dict, used: bool):
-        profile_name = profile.get('name', 'Unnamed Profile')
-        _profile_header(lines, profile_name, profile, profile_policies, used)
-
-        categorised = categorise_profile(profile, categories)
-
-        _category_block(lines, "Allowed Categories", categorised['allowed'], show_none=False)
-        _category_block(lines, "Blocked Categories", categorised['blocked'])
-        _category_block(lines, "Monitored Categories", categorised['monitored'])
-        _category_block(lines, "Warning Categories", categorised['warning'])
-        _category_block(lines, "Authenticate Categories", categorised['authenticate'])
-
+    def render(p: Dict):
+        lines.append(f"Profile: {p['name']}")
+        if p['used']:
+            lines.append(f"  Used in Policies: {_policy_refs_line(p['policies'])}")
+        else:
+            lines.append("  Used in Policies: NONE (configured but not referenced by any policy)")
+        if p['comment']:
+            lines.append(f"  Comment: {p['comment']}")
+        lines.append("-" * 80)
+        for lst in p['lists']:
+            _category_block(lines, lst['label'], lst['items'], lst['show_none'])
+        if p['settings']:
+            lines.append("  Settings:")
+            for label, value in p['settings']:
+                lines.append(f"    - {label}: {value}")
         lines.append("")
 
-    for profile in used_profiles:
-        render(profile, used=True)
-
-    if unused_profiles:
+    for p in section['used']:
+        render(p)
+    if section['unused']:
         _unused_banner(lines)
-        for profile in unused_profiles:
-            render(profile, used=False)
+        for p in section['unused']:
+            render(p)
 
     lines.append("=" * 80)
     return "\n".join(lines)
 
 
-def generate_dns_report(profiles: List[Dict], categories: Dict[int, str],
-                        profile_policies: Dict[str, List[Dict[str, any]]],
-                        domain_filter_names: Dict[int, str],
-                        include_unused: bool = False) -> str:
-    """Generate formatted DNS filter text report"""
-    lines = _section_header("FORTIGATE DNS FILTER PROFILE REPORT")
-
-    used_profiles, unused_profiles = _split_used_unused(profiles, profile_policies, include_unused)
-
-    if not used_profiles and not unused_profiles:
-        lines.append("No DNS filter profiles are currently used in firewall policies.")
-        return "\n".join(lines)
-
-    def render(profile: Dict, used: bool):
-        profile_name = profile.get('name', 'Unnamed Profile')
-        _profile_header(lines, profile_name, profile, profile_policies, used)
-
-        categorised, settings = categorise_dns_profile(profile, categories, domain_filter_names)
-
-        _category_block(lines, "Allowed Categories", categorised['allowed'], show_none=False)
-        _category_block(lines, "Blocked Categories", categorised['blocked'])
-        _category_block(lines, "Monitored Categories", categorised['monitored'])
-
-        lines.append("  Settings:")
-        lines.append(f"    - Domain Filter Table: {settings['domain_filter_table'] or 'None'}")
-        lines.append(f"    - Block Botnet: {settings['block_botnet']}")
-        lines.append(f"    - Safe Search: {settings['safe_search']}")
-        lines.append(f"    - External IP Blocklist: {settings['external_ip_blocklist'] or 'None'}")
-
-        lines.append("")
-
-    for profile in used_profiles:
-        render(profile, used=True)
-
-    if unused_profiles:
-        _unused_banner(lines)
-        for profile in unused_profiles:
-            render(profile, used=False)
-
-    lines.append("=" * 80)
-    return "\n".join(lines)
-
-
-def generate_app_report(app_lists: List[Dict],
-                        profile_policies: Dict[str, List[Dict[str, any]]],
-                        app_names: Dict[int, str],
-                        category_names: Dict[int, str],
-                        include_unused: bool = False) -> str:
-    """Generate formatted application control text report"""
-    lines = _section_header("FORTIGATE APPLICATION CONTROL REPORT")
-
-    used_lists, unused_lists = _split_used_unused(app_lists, profile_policies, include_unused)
-
-    if not used_lists and not unused_lists:
-        lines.append("No application control profiles are currently used in firewall policies.")
-        return "\n".join(lines)
-
-    action_order = ['monitor', 'allow', 'block', 'reset']
-
-    def render(app_list: Dict, used: bool):
-        list_name = app_list.get('name', 'Unnamed Profile')
-        _profile_header(lines, list_name, app_list, profile_policies, used)
-
-        categorised = categorise_app_list(app_list, app_names, category_names)
-        keys = action_order + [k for k in categorised if k not in action_order]
-
-        for key in keys:
-            data = categorised.get(key)
-            if not data or (not data['categories'] and not data['applications']):
-                continue
-            label = key.capitalize()
-            _category_block(lines, f"{label} - Categories", data['categories'], show_none=False)
-            _category_block(lines, f"{label} - Applications", data['applications'], show_none=False)
-
-        lines.append("")
-
-    for app_list in used_lists:
-        render(app_list, used=True)
-
-    if unused_lists:
-        _unused_banner(lines)
-        for app_list in unused_lists:
-            render(app_list, used=False)
-
-    lines.append("=" * 80)
-    return "\n".join(lines)
-
-
-def generate_clash_report(clashes: List[Dict]) -> str:
-    """Generate formatted web/DNS filter clash report"""
-    lines = _section_header("WEB/DNS FILTER CLASH REPORT")
+def render_clash_section_text(section: Dict) -> str:
+    lines = _section_header(section['title'])
+    clashes = section['clashes']
 
     if not clashes:
         lines.append("No web/DNS category action clashes found.")
@@ -529,6 +544,13 @@ def generate_clash_report(clashes: List[Dict]) -> str:
     lines.append("=" * 80)
     return "\n".join(lines)
 
+
+def render_section_text(section: Dict) -> str:
+    if section['key'] == 'policies':
+        return generate_policy_report(section['policies'])
+    if section['key'] == 'clash':
+        return render_clash_section_text(section)
+    return render_profile_section_text(section)
 
 # --------------------------------------------------------------------------------
 # Firewall policies
@@ -836,6 +858,10 @@ def main():
     parser.add_argument('-o', '--output-file', metavar='PATH',
                         help='Also write report text to this file (progress/status messages '
                              'are never written to it, only stdout).')
+    parser.add_argument('-F', '--format', choices=['text', 'html'], default='text',
+                        help="Report output format (default: 'text'). 'html' produces a single "
+                             "self-contained HTML page; combine with -o to save it, e.g. "
+                             "-F html -o report.html")
     parser.add_argument('-q', '--quiet', action='store_true',
                         help='Suppress the "Defaults used:" summary printed for any omitted '
                              'argument.')
@@ -947,32 +973,48 @@ def main():
 
     writer.status("\nGenerating report...\n")
 
+    sections: List[Dict] = []
+
     if do_pol:
-        writer.report(generate_policy_report(parse_policies(policies)))
-        writer.report("")
+        sections.append({'key': 'policies', 'title': "FORTIGATE FIREWALL POLICY REPORT",
+                         'policies': parse_policies(policies)})
 
     if do_web:
         web_pol = get_profile_policy_mapping(policies, 'webfilter-profile')
-        writer.report(generate_report(web_profiles, categories, web_pol, args.include_unused))
-        writer.report("")
+        sections.append(build_webfilter_section(web_profiles, categories, web_pol,
+                                                args.include_unused))
 
     if do_dns:
         dns_pol = get_profile_policy_mapping(policies, 'dnsfilter-profile')
-        writer.report(generate_dns_report(dns_profiles, categories, dns_pol, domain_filter_names,
-                                          args.include_unused))
-        writer.report("")
+        sections.append(build_dns_section(dns_profiles, categories, dns_pol,
+                                          domain_filter_names, args.include_unused))
 
     if do_app:
         app_pol = get_profile_policy_mapping(policies, 'application-list')
-        writer.report(generate_app_report(app_lists, app_pol, app_names, app_category_names,
+        sections.append(build_app_section(app_lists, app_pol, app_names, app_category_names,
                                           args.include_unused))
-        writer.report("")
 
     if do_clash:
         web_by_name = {p['name']: p for p in web_profiles if 'name' in p}
         dns_by_name = {p['name']: p for p in dns_profiles if 'name' in p}
-        clashes = find_webdns_clashes(policies, web_by_name, dns_by_name, categories)
-        writer.report(generate_clash_report(clashes))
+        sections.append(build_clash_section(
+            find_webdns_clashes(policies, web_by_name, dns_by_name, categories)))
+
+    if args.format == 'html':
+        from render_html import render_html
+        meta = {
+            'host': fg.host,
+            'vdom': vdom,
+            'generated': datetime.now().astimezone().strftime('%Y-%m-%d %H:%M %Z'),
+            'include_unused': args.include_unused,
+        }
+        writer.report(render_html(sections, meta))
+    else:
+        for section in sections:
+            writer.report(render_section_text(section))
+            # The clash section has always been printed last with no trailing blank line.
+            if section['key'] != 'clash':
+                writer.report("")
 
     writer.close()
 

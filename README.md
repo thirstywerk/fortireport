@@ -1,4 +1,4 @@
-# fgt-webfilter-parser
+# fortireport
 Generates a VDOM-specific report of **firewall policies** and the **WebFilter**, **DNS Filter** and **Application Control** profiles referenced in firewall policies (Name &amp; ID); unreferenced profiles are skipped by default (see `--include-unused`). Each profile's configured comment, if any, is shown. It can also flag FortiGuard categories where a policy's web filter and DNS filter profiles assign different actions (a "clash"). Requires a super-admin read-only API key. The script explicitly bypasses local proxies.
 
 Every flag has a short and long form (e.g. `-f`/`--fqdn`, `-o`/`--output-file`) — see the usage block below for the full list.
@@ -17,6 +17,8 @@ This never puts the key on a command line, so it can't leak via history or `ps`.
 
 `--vdom` is optional and defaults to `root` (FortiGate's default VDOM on non-VDOM-enabled firewalls). Any omitted argument that has a default is listed in a `Defaults used:` summary printed at the start of a run; pass `--quiet` to suppress it.
 
+**HTML output:** pass `--format html` (`-F html`) to produce a single self-contained HTML page (no external CSS, fonts or scripts, so it works offline and can be emailed). It contains the same sections as the text report, plus summary counts, section navigation and a filter box for the policy table. Combine with `-o` to save it, e.g. `-F html -o report.html -Q`. Text remains the default format. The HTML renderer lives in `render_html.py`, which must sit alongside `fortireport.py`.
+
 Pass `--output-file`/`-o <path>` to also write the report text to a file — only the report sections go there, never the progress/status messages, which always go to stdout only. Combine with `--very-quiet` to suppress all stdout output too (requires `-o`, since otherwise there'd be no output at all).
 
 > Note: Application Control *category* IDs cannot be resolved to names via the API, so they are mapped from the hardcoded `APP_CATEGORIES` table in `fortireport.py`. Any unmapped ID is shown as `Category-<id>`. Run with `--list-app-categories` to print every category ID present on the device alongside example application names — use this to identify and add missing names to `APP_CATEGORIES` for your FortiOS version.
@@ -24,7 +26,8 @@ Pass `--output-file`/`-o <path>` to also write the report text to a file — onl
 Usage:
 ```
 usage: fortireport.py [-h] -f FQDN [-v VDOM] [-k API_KEY] [-p] [-w] [-d] [-a]
-                      [-c] [-u] [-l] [-b PATH] [-o PATH] [-q] [-Q]
+                      [-c] [-u] [-l] [-b PATH] [-o PATH] [-F {text,html}] [-q]
+                      [-Q]
 
 Connect to FortiGate API
 
@@ -59,6 +62,10 @@ options:
   -o, --output-file PATH
                         Also write report text to this file (progress/status
                         messages are never written to it, only stdout).
+  -F, --format {text,html}
+                        Report output format (default: 'text'). 'html'
+                        produces a single self-contained HTML page; combine
+                        with -o to save it, e.g. -F html -o report.html
   -q, --quiet           Suppress the "Defaults used:" summary printed for any
                         omitted argument.
   -Q, --very-quiet      Suppress all stdout output (progress messages, the
