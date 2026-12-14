@@ -402,7 +402,7 @@ LOGO = ('<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="cur
 def render_html(sections: List[Dict], meta: Dict) -> str:
     """Render the report sections as one self-contained HTML document.
 
-    meta: {'host', 'vdom', 'generated', 'include_unused'}
+    meta: {'title', 'customer', 'host', 'vdom', 'hide_device', 'generated', 'include_unused'}
     """
     nav = ''.join(f'<a href="#{s["key"]}">{SECTION_NAV[s["key"]]}</a>' for s in sections)
 
@@ -421,13 +421,17 @@ def render_html(sections: List[Dict], meta: Dict) -> str:
             f'<p>{_e(SECTION_INTRO[key])} {_e(_section_summary(s))}.</p></div>{tools}</div>'
             f'{RENDERERS[key](s)}</section>')
 
-    title = f'FortiGate report · {meta["host"]} · {meta["vdom"]}'
+    title = meta.get('title') or 'FortiGate Configuration Report'
+    page_title = title if meta.get('hide_device') else f'{title} · {meta["host"]} · {meta["vdom"]}'
+    device_pills = '' if meta.get('hide_device') else (
+        f'<span class="pill">Device <b>{_e(meta["host"])}</b></span>\n'
+        f'    <span class="pill">VDOM <b>{_e(meta["vdom"])}</b></span>')
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{_e(title)}</title>
+<title>{_e(page_title)}</title>
 <style>{CSS}</style>
 </head>
 <body>
@@ -437,11 +441,10 @@ def render_html(sections: List[Dict], meta: Dict) -> str:
   <nav class="site-nav">{nav}</nav>
 </div></header>
 <main class="wrap" id="top">
-  <h1>FortiGate Configuration Report</h1>
+  <h1>{_e(title)}</h1>
   <p class="lede">Firewall policies and the security profiles they use.</p>
   <div class="pills">
-    <span class="pill">Device <b>{_e(meta['host'])}</b></span>
-    <span class="pill">VDOM <b>{_e(meta['vdom'])}</b></span>
+    {device_pills}
     <span class="pill">Generated <b>{_e(meta['generated'])}</b></span>
     {'<span class="pill">Including unused profiles</span>' if meta.get('include_unused') else ''}
   </div>
